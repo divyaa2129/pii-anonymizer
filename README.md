@@ -20,37 +20,24 @@ The pipeline is organized into a few simple layers:
 
 ## Installation
 
-1. Create and activate a virtual environment:
-   ```bash
-   python -m venv .venv
-   .venv\Scripts\activate
-   ```
-
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+python -m spacy download en_core_web_lg
+```
 
 ## Running the project
 
-Run the built-in demo:
 ```bash
-python main.py --demo
+pii-anonymizer --demo
+pii-anonymizer document.txt
 ```
 
-Run the pipeline on a text file:
+Run the tests and the evaluation:
 ```bash
-python main.py document.txt
-```
-
-This will create an anonymized output file named:
-```text
-document_anonymized.txt
-```
-
-Tests are defined in [tests/test_main.py](tests/test_main.py) and can be run with:
-```bash
-pytest tests/test_main.py
+pytest
+python eval.py
 ```
 
 ## Example

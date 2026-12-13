@@ -1,21 +1,23 @@
-import argparse
 import json
+import os
 import random
-import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from cryptography.fernet import Fernet
-from presidio_analyzer import AnalyzerEngine, PatternRecognizer, Pattern
-from presidio_anonymizer import AnonymizerEngine as AnonEngine, OperatorConfig
+from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
+from presidio_anonymizer import AnonymizerEngine as AnonEngine
+from presidio_anonymizer import OperatorConfig
 
-
-MAP_PATH = Path(__file__).with_name("mapping_store.json")
-KEY_PATH = Path(__file__).with_name("secret.key")
-LOG_PATH = Path(__file__).with_name("audit_log.jsonl")
+DATA_DIR = Path(os.environ.get("PII_ANONYMIZER_HOME", Path.home() / ".pii_anonymizer"))
+MAP_PATH = DATA_DIR / "mapping_store.json"
+KEY_PATH = DATA_DIR / "secret.key"
+LOG_PATH = DATA_DIR / "audit_log.jsonl"
 
 
 def get_cipher():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     if not KEY_PATH.exists():
         KEY_PATH.write_bytes(Fernet.generate_key())
     return Fernet(KEY_PATH.read_bytes())
@@ -64,11 +66,18 @@ address_pattern = Pattern(
 )
 address_recognizer = PatternRecognizer(supported_entity="ADDRESS", patterns=[address_pattern])
 
-analyzer = AnalyzerEngine()
-analyzer.registry.add_recognizer(ssn_recognizer)
-analyzer.registry.add_recognizer(address_recognizer)
 
-anonymizer = AnonEngine()
+@lru_cache(maxsize=1)
+def get_analyzer():
+    analyzer = AnalyzerEngine()
+    analyzer.registry.add_recognizer(ssn_recognizer)
+    analyzer.registry.add_recognizer(address_recognizer)
+    return analyzer
+
+
+@lru_cache(maxsize=1)
+def get_anonymizer():
+    return AnonEngine()
 
 
 address_choices = [
@@ -174,8 +183,6 @@ def random_person_name(text):
     return fake_value
 
 
-save_mapping("Alex Carter", "John Doe")
-
 operators = {
     "PERSON": OperatorConfig("custom", {"lambda": random_person_name}),
     "US_SSN": OperatorConfig("custom", {"lambda": random_ssn}),
@@ -197,11 +204,12 @@ def build_output_path(input_path):
 
 
 def get_detected_results(text):
-    results = analyzer.analyze(text=text, language="en", score_threshold=0.0)
+    results = get_analyzer().analyze(text=text, language="en", score_threshold=0.0)
     return resolve_overlaps(results)
 
 
 def analyze_and_anonymize(text, source_name="document", reset_fake_state=True):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     if reset_fake_state:
         used_fake_addresses.clear()
         used_fake_names.clear()
@@ -220,7 +228,7 @@ def analyze_and_anonymize(text, source_name="document", reset_fake_state=True):
             }
             log_file.write(json.dumps(entry) + "\n")
 
-    anonymized_result = anonymizer.anonymize(
+    anonymized_result = get_anonymizer().anonymize(
         text=text,
         analyzer_results=results,
         operators=operators,
@@ -245,42 +253,9 @@ def run_demo():
         print(text)
         print("--- Raw detection results ---")
         for result in results:
-            print(f"{result.entity_type}: '{text[result.start:result.end]}' (score={result.score:.2f})")
+            snippet = text[result.start : result.end]
+            print(f"{result.entity_type}: '{snippet}' (score={result.score:.2f})")
 
         print("\n--- Anonymized output ---")
         print(anonymized_text)
         print()
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Detect and anonymize PII in a text file.")
-    parser.add_argument("input_file", nargs="?", help="Text file to anonymize")
-    parser.add_argument("--demo", action="store_true", help="Run the built-in demo sentences")
-    args = parser.parse_args()
-
-    if args.demo:
-        run_demo()
-        return 0
-
-    if not args.input_file:
-        print("Error: please provide a file path or use --demo.", file=sys.stderr)
-        return 1
-
-    input_path = Path(args.input_file)
-    if not input_path.exists():
-        print(f"Error: file not found: {input_path}", file=sys.stderr)
-        return 1
-
-    text = input_path.read_text(encoding="utf-8")
-    anonymized_text = process_text(text, source_name=str(input_path))
-    output_path = build_output_path(input_path)
-    output_path.write_text(anonymized_text, encoding="utf-8")
-
-    print(f"Wrote anonymized output to {output_path}")
-    print(anonymized_text)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-

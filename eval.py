@@ -1,27 +1,26 @@
 import json
 from pathlib import Path
-from typing import List, Tuple, Dict, Set
 
-import main as main_module
+from pii_anonymizer import core as main_module
 
 ALLOWED_TYPES = {"PERSON", "US_SSN", "ADDRESS", "EMAIL_ADDRESS", "PHONE_NUMBER"}
 
 
-def load_eval_set(path: Path) -> List[Dict]:
+def load_eval_set(path: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def get_detections(text: str) -> Set[Tuple[str, str]]:
+def get_detections(text: str) -> set[tuple[str, str]]:
     results = main_module.get_detected_results(text)
     detections = set()
     for result in results:
         if result.entity_type in ALLOWED_TYPES:
-            substring = text[result.start:result.end]
+            substring = text[result.start : result.end]
             detections.add((result.entity_type, substring))
     return detections
 
 
-def evaluate_example(example: Dict) -> Dict:
+def evaluate_example(example: dict) -> dict:
     text = example["text"]
     truth = {(entry["type"], entry["substring"]) for entry in example.get("entities", [])}
     predicted = get_detections(text)
@@ -40,7 +39,7 @@ def evaluate_example(example: Dict) -> Dict:
     }
 
 
-def compute_metrics(results: List[Dict]) -> Dict:
+def compute_metrics(results: list[dict]) -> dict:
     per_type = {entity_type: {"tp": 0, "fp": 0, "fn": 0} for entity_type in ALLOWED_TYPES}
     per_type["OVERALL"] = {"tp": 0, "fp": 0, "fn": 0}
 
@@ -77,11 +76,15 @@ def compute_metrics(results: List[Dict]) -> Dict:
     return metrics
 
 
-def print_summary(metrics: Dict):
+def print_summary(metrics: dict):
     print("=" * 90)
     print("PII/PHI Evaluation Summary")
     print("=" * 90)
-    print(f"{'Entity Type':<15} {'Precision':<10} {'Recall':<10} {'F1':<10} {'TP':<6} {'FP':<6} {'FN':<6}")
+    header = (
+        f"{'Entity Type':<15} {'Precision':<10} {'Recall':<10} "
+        f"{'F1':<10} {'TP':<6} {'FP':<6} {'FN':<6}"
+    )
+    print(header)
     print("-" * 90)
     for entity_type in ["OVERALL"] + sorted(ALLOWED_TYPES):
         m = metrics[entity_type]
@@ -95,7 +98,7 @@ def print_summary(metrics: Dict):
     print("=" * 90)
 
 
-def print_example_failures(results: List[Dict]):
+def print_example_failures(results: list[dict]):
     print("\nExamples with misses or false positives")
     print("=" * 90)
     for index, result in enumerate(results, start=1):
