@@ -1,6 +1,6 @@
 from pathlib import Path
 
-import main
+from pii_anonymizer import core as main
 
 
 def test_build_output_path_uses_anonymized_suffix():
@@ -21,7 +21,7 @@ def test_overlap_resolution_prefers_address_over_person():
     text = "Michael Chen lives at 88 Willow Lane and his email is michael.chen@lawfirm.com."
     results = main.get_detected_results(text)
     detected_types = {result.entity_type for result in results}
-    spans = {(result.entity_type, text[result.start:result.end]) for result in results}
+    spans = {(result.entity_type, text[result.start : result.end]) for result in results}
 
     assert "ADDRESS" in detected_types
     assert "PERSON" in detected_types

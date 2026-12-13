@@ -3,3 +3,7 @@ mapping_store.json
 secret.key
 sample_document_anonymized.txt
 __pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
