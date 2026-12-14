@@ -30,14 +30,9 @@ python -m spacy download en_core_web_lg
 ## Running the project
 
 ```bash
-pii-anonymizer --demo
-pii-anonymizer document.txt
-```
-
-Run the tests and the evaluation:
-```bash
-pytest
-python eval.py
+pii-anonymizer demo
+pii-anonymizer anonymize document.txt
+pii-anonymizer deanonymize document_anonymized.txt --doc-id f414dfa60572
 ```
 
 ## Example
