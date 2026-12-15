@@ -137,9 +137,25 @@ def select_non_overlapping(results):
     return sorted(chosen, key=lambda r: r.start)
 
 
+TITLES = r"(?:Dr|Mr|Mrs|Ms|Mx|Miss|Prof|Professor)"
+TITLE_PREFIX = re.compile(rf"(?:{TITLES}\.?\s+)+")
+TITLE_BEFORE = re.compile(rf"(?<!\w)(?:{TITLES}\.?\s+)+$")
+
+
+def include_titles(text, results):
+    """Extend PERSON spans backwards to cover a title, so 'Dr. Patel' is one span."""
+    for result in results:
+        if result.entity_type != "PERSON":
+            continue
+        match = TITLE_BEFORE.search(text, max(0, result.start - 30), result.start)
+        if match:
+            result.start = match.start()
+    return results
+
+
 def get_detected_results(text):
     results = get_analyzer().analyze(text=text, language="en", score_threshold=0.0)
-    return resolve_overlaps(results)
+    return include_titles(text, resolve_overlaps(results))
 
 
 # ---------------------------------------------------------------------------
@@ -180,29 +196,46 @@ FAKE_ADDRESSES = [
 ]
 
 
-def generate_name(used):
-    available = [name for name in FAKE_NAMES if name not in used]
-    value = random.choice(available) if available else f"Person {len(used) + 1}"
+def split_title(value):
+    """Split 'Dr. Patel' into ('Dr. ', 'Patel'). Returns ('', value) when there is no title."""
+    match = TITLE_PREFIX.match(value)
+    if not match:
+        return "", value
+    return match.group(0), value[match.end() :]
+
+
+def generate_name(used, words):
+    """Pick a fake name whose first and last names are unused and do not occur in the text."""
+    blocked = {part.lower() for name in used for part in name.split()} | words
+    available = [
+        name
+        for name in FAKE_NAMES
+        if name not in used and not any(part.lower() in blocked for part in name.split())
+    ]
+    if available:
+        value = random.choice(available)
+    else:
+        number = len(used) + 1
+        value = f"Person{number} Sample{number}"
     used.add(value)
     return value
 
 
-def generate_address(used):
-    available = [addr for addr in FAKE_ADDRESSES if addr not in used]
+def generate_address(used, text_lower):
+    available = [a for a in FAKE_ADDRESSES if a not in used and a.lower() not in text_lower]
     value = random.choice(available) if available else f"{len(used) + 100} Generated Street"
     used.add(value)
     return value
 
 
-def generate_ssn(used):
+def generate_ssn(used, text_lower):
     while True:
         value = f"{random.randint(100, 899)}-{random.randint(10, 99)}-{random.randint(1000, 9999)}"
-        if value not in used:
+        if value not in used and value not in text_lower:
             used.add(value)
             return value
 
 
-GENERATORS = {"PERSON": generate_name, "ADDRESS": generate_address, "US_SSN": generate_ssn}
 FAKE_KIND = {"PERSON": "PERSON", "ADDRESS": "ADDRESS", "LOCATION": "ADDRESS", "US_SSN": "US_SSN"}
 
 
@@ -215,17 +248,60 @@ class DocumentSession:
         self.mappings = {}  # fake_value -> real_value
         self.used = {}  # fake kind -> set of fake values already handed out
         self.counters = {}  # entity_type -> count, for <EMAIL_ADDRESS_1> style tokens
+        self.text_lower = ""  # everything seen so far, so fakes never collide with real text
+        self.words = set()
+        self.full_names = set()  # multi-word names, used to link "Patel" to "John Patel"
+
+    def prepare(self, text, results):
+        """Look at the whole document first, so name linking does not depend on order."""
+        self.text_lower += "\n" + text.lower()
+        self.words |= set(re.findall(r"\w+", text.lower()))
+        for result in results:
+            if result.entity_type == "PERSON":
+                name = split_title(text[result.start : result.end])[1]
+                if len(name.split()) > 1:
+                    self.full_names.add(name)
+
+    def _person_fake(self, name):
+        key = ("PERSON", name)
+        if key in self.cache:
+            return self.cache[key]
+
+        fake = None
+        parts = name.split()
+        if len(parts) == 1:
+            # A lone surname or first name reuses the matching part of the full name's fake.
+            owners = {
+                full for full in self.full_names if parts[0] in (full.split()[0], full.split()[-1])
+            }
+            if len(owners) == 1:
+                owner = owners.pop()
+                owner_fake = self._person_fake(owner).split()
+                fake = owner_fake[0] if parts[0] == owner.split()[0] else owner_fake[-1]
+        if fake is None:
+            fake = generate_name(self.used.setdefault("PERSON", set()), self.words)
+
+        self.cache[key] = fake
+        self.mappings[fake] = name
+        return fake
 
     def replace(self, entity_type, real_value):
         if not real_value:
             return real_value
+        if entity_type == "PERSON":
+            # Keep the title ("Dr.") in the output and replace only the name.
+            prefix, name = split_title(real_value)
+            return prefix + self._person_fake(name)
+
         key = (entity_type, real_value)
         if key in self.cache:
             return self.cache[key]
 
         kind = FAKE_KIND.get(entity_type)
-        if kind:
-            fake = GENERATORS[kind](self.used.setdefault(kind, set()))
+        if kind == "ADDRESS":
+            fake = generate_address(self.used.setdefault(kind, set()), self.text_lower)
+        elif kind == "US_SSN":
+            fake = generate_ssn(self.used.setdefault(kind, set()), self.text_lower)
         else:
             count = self.counters.get(entity_type, 0) + 1
             self.counters[entity_type] = count
@@ -265,6 +341,7 @@ def build_restored_path(input_path):
 def analyze_and_anonymize(text, source_name="document", session=None):
     session = session or DocumentSession()
     results = select_non_overlapping(get_detected_results(text))
+    session.prepare(text, results)
 
     write_audit(
         {
@@ -322,9 +399,8 @@ def deanonymize_text(text, doc_id):
     if not mappings:
         return text
     # One pass, longest fake first, so a restored value is never re-replaced.
-    pattern = re.compile(
-        "|".join(re.escape(fake) for fake in sorted(mappings, key=len, reverse=True))
-    )
+    fakes = sorted(mappings, key=len, reverse=True)
+    pattern = re.compile("|".join(rf"(?<!\w){re.escape(fake)}(?!\w)" for fake in fakes))
     return pattern.sub(lambda match: mappings[match.group(0)], text)
 
 
